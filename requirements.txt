@@ -1,0 +1,7 @@
+# Dependencias mínimas del Simulador Epidemiológico Compartimental (SIR/SEIR)
+# Nota: numpy se utiliza exclusivamente para almacenamiento y operación básica de arreglos.
+# Todos los algoritmos numéricos (Splines, Newton, Gauss/LU, RK4) están programados desde cero.
+numpy==2.5.5
+matplotlib==3.11.2
+streamlit==1.68.0
+pytest==9.2.0
