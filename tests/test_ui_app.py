@@ -13,6 +13,12 @@ def test_ui_renders_default_sir_and_switches_to_seir_and_manual() -> None:
     assert len(at.metric) == 10
     assert len(at.error) == 0
 
+    # Seleccionar dataset SEIR manteniendo modelo SIR (debe agrupar S+E sin error)
+    at.selectbox[0].select("Brote Urbano SEIR (Serie completa de referencia)").run(timeout=15)
+    assert not at.exception
+    assert len(at.error) == 0
+    assert len(at.info) >= 1
+
     # Cambiar a SEIR en la barra lateral
     at.sidebar.selectbox[0].select("SEIR").run(timeout=15)
     assert not at.exception

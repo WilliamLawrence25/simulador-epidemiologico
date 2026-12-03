@@ -817,8 +817,10 @@ def run_epidemic_pipeline(
         raise ValueError(f"El horizonte temporal T={t_end} debe ser mayor que t0={t_start}.")
 
     if model_type == "SIR":
+        # Si el CSV contiene columna E (dataset SEIR), agrupar E dentro de S para conservar S+I+R = N
+        s_cal = (s_interp + e_interp) if e_interp is not None else s_interp
         beta, gamma, residual, cond_ata = calibrate_sir_parameters(
-            t_arr, s_interp, i_interp, r_interp, n_pop, linear_method=linear_method
+            t_arr, s_cal, i_interp, r_interp, n_pop, linear_method=linear_method
         )
         model = SIRModel(
             population_n=n_pop,
@@ -828,7 +830,7 @@ def run_epidemic_pipeline(
             beta_multiplier=beta_multiplier,
             vaccination_rate=vaccination_rate,
         )
-        y0 = np.array([s_interp[0], i_interp[0], r_interp[0]], dtype=np.float64)
+        y0 = np.array([s_cal[0], i_interp[0], r_interp[0]], dtype=np.float64)
         t_sim, y_sim = model.simulate(y0=y0, t_end=t_end, h=h, t_start=t_start)
         sigma_out: Optional[float] = None
         r0_val = model.r0
@@ -890,3 +892,4 @@ def run_epidemic_pipeline(
         y_sim=y_sim,
         metrics=metrics,
     )
+

@@ -347,6 +347,12 @@ def render_app() -> None:
             st.error(f"No se pudo procesar el dataset: {exc}")
             return
 
+        if model_type == "SIR" and scen_res.dataset.E_raw is not None:
+            st.info(
+                "Este dataset incluye la columna **E (Expuestos)**. En modo **SIR** se agrupa `S + E` "
+                "para conservar la población total N; cambie a **SEIR** en la barra lateral para modelar E(t) por separado."
+            )
+
         t_raw = scen_res.dataset.t_raw
         s_raw = scen_res.dataset.S_raw
         e_raw = scen_res.dataset.E_raw
@@ -515,3 +521,4 @@ def render_app() -> None:
 
 if __name__ == "__main__":
     render_app()
+
