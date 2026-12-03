@@ -1,0 +1,351 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{cite}
+
+\begin{document}
+
+\title{Desarrollo de un Simulador Epidemiol\'ogico Compartimental (SIR/SEIR) mediante Runge-Kutta de 4to Orden, Calibrado por Interpolaci\'on de Datos Cl\'inicos y Estimaci\'on de Par\'ametros por Sistemas Lineales}
+
+\author{
+\IEEEauthorblockN{William Herderson Choquehuanca Berna}
+\IEEEauthorblockA{Escuela Profesional de Ingenier\'ia de Sistemas\\
+Facultad de Ingenier\'ia de Producci\'on y Servicios\\
+Universidad Nacional de San Agust\'in de Arequipa (UNSA)\\
+Arequipa, Per\'u\\
+wchoquehuanca@unsa.edu.pe}
+}
+
+\maketitle
+
+\begin{abstract}
+La modelizaci\'on matem\'atica de brotes infecciosos mediante sistemas compartimentales SIR y SEIR resulta esencial para estimar la demanda hospitalaria y evaluar pol\'iticas de intervenci\'on sanitaria. No obstante, la implementaci\'on pr\'actica de estos modelos enfrenta tres limitaciones cr\'iticas: la inexistencia de soluciones anal\'iticas cerradas debido a la no linealidad del t\'ermino de contagio, la incertidumbre sobre los par\'ametros locales de transmisi\'on ($\beta$) y recuperaci\'on ($\gamma$), y la presencia de vac\'ios temporales en los reportes cl\'inicos diarios (``efecto fin de semana''). En este trabajo se presenta un simulador epidemiol\'ogico modular desarrollado en Python~3 mediante un \emph{pipeline} num\'erico de tres etapas programado \'integramente desde cero, sin librer\'ias de caja negra: (1) reconstrucci\'on de series con $20\%$ de datos faltantes mediante Splines C\'ubicos Naturales resueltos en $O(n)$ con el algoritmo de Thomas e Interpolaci\'on de Newton; (2) calibraci\'on param\'etrica v\'ia cuadratura trapezoidal y m\'inimos cuadrados lineales resueltos por Eliminaci\'on Gaussiana con pivoteo parcial y Factorizaci\'on PLU de Doolittle; y (3) integraci\'on temporal mediante Runge-Kutta de 4to orden (RK4). Las pruebas experimentales confirman convergencia de orden $p \approx 4.04$ para RK4, residuos lineales de $2.22\times 10^{-16}$, conservaci\'on poblacional del orden de $10^{-11}$ y un error cuadr\'atico medio (RMSE) diario de $5.63$ casos en el brote SIR ($0.056\%$ de $N=10{,}000$) y $24.62$ casos en el brote SEIR ($0.049\%$ de $N=50{,}000$), logrando reducir el pico de infectados en hasta $63.9\%$ bajo escenarios de cuarentena y vacunaci\'on.
+\end{abstract}
+
+\begin{IEEEkeywords}
+An\'alisis num\'erico, modelos SIR/SEIR, splines c\'ubicos naturales, m\'inimos cuadrados lineales, factorizaci\'on LU, Runge-Kutta de cuarto orden, simulaci\'on epidemiol\'ogica.
+\end{IEEEkeywords}
+
+\section{Introducci\'on}
+
+La capacidad de proyectar oportunamente la din\'amica de propagaci\'on de una enfermedad infecciosa constituye una herramienta estrat\'egica para la planificaci\'on hospitalaria, el dimensionamiento de camas de cuidados cr\'iticos y la evaluaci\'on de intervenciones no farmacol\'ogicas. Desde los trabajos fundacionales de Kermack y McKendrick~\cite{kermack1927}, los modelos compartimentales basados en Ecuaciones Diferenciales Ordinarias (EDO), particularmente las formulaciones SIR (\emph{Susceptibles--Infectados--Recuperados}) y SEIR (\emph{Susceptibles--Expuestos--Infectados--Recuperados}), han demostrado un equilibrio s\'olido entre interpretabilidad biol\'ogica y tratabilidad computacional~\cite{hethcote2000,anderson1991}.
+
+Sin embargo, el traslado de estos modelos te\'oricos hacia sistemas de soporte a decisiones en salud p\'ublica enfrenta tres obst\'aculos de ingenier\'ia num\'erica~\cite{chapra2015,burden2011}:
+\begin{enumerate}
+    \item \textbf{No linealidad e imposibilidad de cierre anal\'itico:} El t\'ermino bilineal de incidencia $\frac{\beta}{N}S(t)I(t)$ acopla las variables de estado e impide obtener f\'ormulas elementales cerradas en funci\'on del tiempo $t$. Aunque existen aproximaciones impl\'icitas en el plano de fase $(S, I)$, el pron\'ostico temporal expl\'icito exige esquemas de integraci\'on num\'erica de alto orden y estabilidad controlada.
+    \item \textbf{Dependencia local de par\'ametros:} Las tasas epidemiol\'ogicas ($\beta$, $\sigma$, $\gamma$) no son constantes universales; dependen de la densidad poblacional, los patrones de movilidad, la ventilaci\'on en recintos cerrados y la respuesta asistencial local, por lo que deben calibrarse inversamente a partir de registros hist\'oricos.
+    \item \textbf{Incompletitud de los registros cl\'inicos:} En sistemas de vigilancia epidemiol\'ogica regionales, los boletines diarios sufren ca\'idas sistem\'aticas o ausencia total de notificaciones durante s\'abados, domingos y feriados (``efecto fin de semana''). Esta discontinuidad produce series temporales con aproximadamente un $20\%$ de vac\'ios que degradan la estimaci\'on directa de tasas de cambio si se alimentan sin reconstrucci\'on previa.
+\end{enumerate}
+
+Frente al uso opaco de solucionadores preempacados de caja negra, la construcci\'on transparente de algoritmos num\'ericos desde primeros principios permite auditar la propagaci\'on del error de truncamiento y redondeo, evaluar el n\'umero de condici\'on de las matrices involucradas y verificar invariantes f\'isicos como la conservaci\'on estricta de la poblaci\'on cerrada $N$. En consecuencia, la contribuci\'on principal de este trabajo consiste en el dise\~no, implementaci\'on modular y validaci\'on cuantitativa de un simulador epidemiol\'ogico SIR/SEIR en Python~3 estructurado como un \emph{pipeline} secuencial de tres etapas puras:
+\begin{equation}
+\text{Datos Crudos} \xrightarrow{\text{Interpolaci\'on}} \text{Serie Completa} \xrightarrow{\text{Sistemas Lineales}} (\hat{\beta},\hat{\sigma},\hat{\gamma}) \xrightarrow{\text{RK4}} \mathbf{Y}(t).
+\end{equation}
+
+El resto del documento se organiza como sigue: la Secci\'on~II formaliza las ecuaciones diferenciales y propiedades de equilibrio de los modelos SIR y SEIR; la Secci\'on~III detalla la metodolog\'ia num\'erica en tres subsecciones (Interpolaci\'on, Sistemas Lineales y RK4) junto con la arquitectura del software y su interfaz interactiva; la Secci\'on~IV presenta la validaci\'on matem\'atica, estudios de convergencia, an\'alisis de estabilidad y simulaci\'on de escenarios de intervenci\'on; finalmente, la Secci\'on~V expone las conclusiones y l\'ineas de trabajo futuro.
+
+\section{Formulaci\'on Matem\'atica}
+
+Sea una poblaci\'on cerrada y homog\'eneamente mezclada de tama\~no constante $N > 0$, en la cual los procesos demogr\'aficos de natalidad y mortalidad natural son despreciables respecto a la escala temporal del brote $[t_0, T]$.
+
+\subsection{Modelo Compartimental SIR}
+En el modelo SIR cl\'asico extendido con control din\'amico, la poblaci\'on total se particiona en tres compartimentos disjuntos: susceptibles $S(t)$, infectados activos capaces de transmitir el pat\'ogeno $I(t)$ y recuperados o inmunizados $R(t)$, regidos por el sistema aut\'onomo por tramos:
+\begin{align}
+\frac{dS}{dt} &= -\frac{\beta(t)}{N} S(t) I(t) - \nu(t) S(t), \label{eq:sir_s} \\
+\frac{dI}{dt} &= \frac{\beta(t)}{N} S(t) I(t) - \gamma I(t), \label{eq:sir_i} \\
+\frac{dR}{dt} &= \gamma I(t) + \nu(t) S(t), \label{eq:sir_r}
+\end{align}
+sujeto a condiciones iniciales no negativas $S(t_0)=S_0$, $I(t_0)=I_0$, $R(t_0)=R_0$ tales que $S_0 + I_0 + R_0 = N$. El par\'ametro $\beta(t) \ge 0$ representa la tasa efectiva de transmisi\'on ($\text{d\'ia}^{-1}$), entendida como el producto del n\'umero promedio de contactos diarios por la probabilidad de contagio por contacto; $\gamma > 0$ es la tasa de recuperaci\'on ($\text{d\'ia}^{-1}$), cuyo rec\'iproco $T_{\text{inf}} = 1/\gamma$ corresponde a la duraci\'on media del periodo infeccioso; y $\nu(t) \ge 0$ modela una tasa diaria de inmunizaci\'on por vacunaci\'on que transfiere individuos directamente de $S$ hacia $R$.
+
+Para simular pol\'iticas sanitarias iniciadas en un instante de intervenci\'on $t_{\text{int}}$, se emplea una ley de control por escal\'on:
+\begin{equation}
+\beta(t) =
+\begin{cases}
+\beta_0, & t < t_{\text{int}}, \\
+\alpha \, \beta_0, & t \ge t_{\text{int}},
+\end{cases}
+\qquad
+\nu(t) =
+\begin{cases}
+0, & t < t_{\text{int}}, \\
+\nu_0, & t \ge t_{\text{int}},
+\end{cases}
+\end{equation}
+donde $\alpha \in [0, 1]$ refleja el factor residual de contactos tras cuarentena, cierre de aulas o uso obligatorio de mascarillas.
+
+\subsection{Modelo Compartimental SEIR}
+En enfermedades respiratorias o virales con periodo de incubaci\'on apreciable, un individuo reci\'en contagiado transita por un estado latente no infeccioso antes de volverse transmisor. Incorporando el compartimento de expuestos $E(t)$ con tasa de progresi\'on $\sigma = 1 / T_{\text{inc}}$ ($\text{d\'ia}^{-1}$), el sistema SEIR queda formulado como:
+\begin{align}
+\frac{dS}{dt} &= -\frac{\beta(t)}{N} S(t) I(t) - \nu(t) S(t), \label{eq:seir_s} \\
+\frac{dE}{dt} &= \frac{\beta(t)}{N} S(t) I(t) - \sigma E(t), \label{eq:seir_e} \\
+\frac{dI}{dt} &= \sigma E(t) - \gamma I(t), \label{eq:seir_i} \\
+\frac{dR}{dt} &= \gamma I(t) + \nu(t) S(t), \label{eq:seir_r}
+\end{align}
+con $S_0 + E_0 + I_0 + R_0 = N$. La presencia de $E(t)$ introduce un retardo biol\'ogico en la aparici\'on del pico epid\'emico y modifica la tasa inicial de crecimiento exponencial, aunque conserva la estructura de transmisi\'on masiva en las ecuaciones~\eqref{eq:seir_s} y~\eqref{eq:seir_r}.
+
+\subsection{Invariante de Conservaci\'on, $R_0$ y Capacidad Hospitalaria}
+Sumando miembro a miembro las ecuaciones~\eqref{eq:sir_s}--\eqref{eq:sir_r} o~\eqref{eq:seir_s}--\eqref{eq:seir_r}, todos los flujos internos de transici\'on se cancelan exactamente:
+\begin{equation}
+\frac{d}{dt}\bigl(S(t) + E(t) + I(t) + R(t)\bigr) = 0 \implies \sum_{c \in \mathcal{C}} X_c(t) = N, \quad \forall t \ge t_0.
+\end{equation}
+Esta ley de conservaci\'on poblacional sirve simult\'aneamente como restricci\'on f\'isica durante la interpolaci\'on y como indicador estricto de estabilidad e integridad del integrador num\'erico RK4.
+
+En ausencia de intervenci\'on ($\beta(t)=\beta_0$, $\nu(t)=0$), linealizando alrededor del equilibrio libre de enfermedad $(S, I) \approx (N, 0)$ en~\eqref{eq:sir_i} se obtiene $\frac{dI}{dt} \approx (\beta_0 - \gamma)I$, defini\'endose el n\'umero b\'asico de reproducci\'on como:
+\begin{equation}
+R_0 = \frac{\beta_0}{\gamma}.
+\end{equation}
+Para $R_0 > 1$ y $S_0/N > 1/R_0$, el brote experimenta un crecimiento inicial hasta alcanzar el umbral de inmunidad colectiva donde el n\'umero reproductivo efectivo $R_e(t) = \frac{\beta(t)}{\gamma}\frac{S(t)}{N}$ desciende por debajo de la unidad. Desde la perspectiva de ingenier\'ia de sistemas de salud, los indicadores operativos clave derivados de la trayectoria simulada son el pico de infectados $I_{\max} = \max_t I(t)$, el d\'ia del pico $t_{\text{pico}}$, la demanda m\'axima de camas hospitalarias $C_{\max} = \rho_{\text{hosp}} \cdot I_{\max}$ (adoptando t\'ipicamente $\rho_{\text{hosp}} = 0.05$) y la tasa de ataque final $\text{AR} = 100\% \cdot R(T)/N$.
+
+\section{Metodolog\'ia Num\'erica e Implementaci\'on}
+
+Cumpliendo estrictamente el principio de cero cajas negras, cada algoritmo num\'erico se program\'o desde cero en Python~3 utilizando arreglos \texttt{numpy} exclusivamente para almacenamiento matricial y operaciones elementales, sin invocar \texttt{scipy}, \texttt{numpy.linalg.solve} ni \texttt{np.polyfit}.
+
+\subsection{Reconstrucci\'on de Datos mediante Interpolaci\'on}
+Dado un registro cl\'inico discreto con nodos temporales observados $x_0 < x_1 < \dots < x_{n-1}$ y valores $y_i = f(x_i)$ afectados por vac\'ios de reporte en fines de semana, la reconstrucci\'on de la malla diaria completa requiere preservar la suavidad de la curva epid\'emica evitando las oscilaciones espurias de polinomios globales de grado elevado (fen\'omeno de Runge).
+
+\subsubsection{Splines C\'ubicos Naturales y Algoritmo de Thomas}
+Sobre cada subintervalo $[x_i, x_{i+1}]$ de ancho $h_i = x_{i+1} - x_i$ ($i=0,\dots,n-2$), se ajusta un polinomio c\'ubico local~\cite{burden2011}:
+\begin{equation}
+S_i(t) = a_i + b_i(t-x_i) + c_i(t-x_i)^2 + d_i(t-x_i)^3,
+\end{equation}
+con $a_i = y_i$. Imponiendo condiciones de interpolaci\'on $S_i(x_{i+1})=y_{i+1}$, continuidad de primera derivada $S'_i(x_{i+1}) = S'_{i+1}(x_{i+1})$, continuidad de curvatura $S''_i(x_{i+1}) = S''_{i+1}(x_{i+1})$ y condiciones de frontera naturales $S''(x_0) = S''(x_{n-1}) = 0$ (equivalentes a $c_0 = c_{n-1} = 0$), se deduce el sistema lineal tridiagonal de dimensi\'on $(n-2)\times(n-2)$:
+\begin{equation}
+h_{i-1}c_{i-1} + 2(h_{i-1}+h_i)c_i + h_i c_{i+1} = 3\left(\frac{y_{i+1}-y_i}{h_i} - \frac{y_i-y_{i-1}}{h_{i-1}}\right),
+\end{equation}
+para $i = 1, \dots, n-2$. Al ser sim\'etrico y estrictamente diagonal dominante ($2(h_{i-1}+h_i) > h_{i-1}+h_i$), el sistema admite factorizaci\'on estable sin pivoteo mediante el algoritmo de Thomas (TDMA) en tiempo $O(n)$ y espacio $O(n)$:
+\begin{align}
+c'_0 &= \frac{u_0}{m_0}, \qquad d'_0 = \frac{r_0}{m_0}, \\
+c'_j &= \frac{u_j}{m_j - l_{j-1}c'_{j-1}}, \qquad d'_j = \frac{r_j - l_{j-1}d'_{j-1}}{m_j - l_{j-1}c'_{j-1}},
+\end{align}
+seguido de sustituci\'on regresiva $c_{m-1} = d'_{m-1}$ y $c_j = d'_j - c'_j c_{j+1}$. Obtenido el vector $\mathbf{c}$, los coeficientes lineales y c\'ubicos resultan inmediatamente:
+\begin{equation}
+b_i = \frac{y_{i+1}-y_i}{h_i} - \frac{h_i}{3}(2c_i + c_{i+1}), \qquad d_i = \frac{c_{i+1}-c_i}{3h_i}.
+\end{equation}
+Para evaluar el spline en $m$ d\'ias faltantes, se ubica el tramo $[x_i, x_{i+1}]$ mediante b\'usqueda binaria en $O(\log n)$ y se eval\'ua por el esquema anidado de Horner $a_i + \Delta x(b_i + \Delta x(c_i + \Delta x d_i))$, alcanzando una complejidad global de $O(n + m\log n)$. Debido a que la interpolaci\'on independiente de cada compartimento puede generar ligeros desajustes num\'ericos en los d\'ias reconstruidos, se aplica truncamiento no negativo $\max(0, \hat{X}_c)$ y renormalizaci\'on proporcional por $N/\sum_c \hat{X}_c(t_k)$.
+
+\subsubsection{Interpolaci\'on Polin\'omica de Newton}
+Para fines comparativos y series cortas, el m\'odulo \texttt{interpolation.py} implementa igualmente la tabla de diferencias divididas de Newton en $O(n^2)$:
+\begin{equation}
+f[x_i,\dots,x_{i+j}] = \frac{f[x_{i+1},\dots,x_{i+j}] - f[x_i,\dots,x_{i+j-1}]}{x_{i+j} - x_i},
+\end{equation}
+junto con evaluaci\'on regresiva anidada de Horner en $O(m \cdot n)$ operaciones.
+
+\subsection{Estimaci\'on de Par\'ametros v\'ia Sistemas Lineales}
+Reconstruida la serie diaria completa $\{(t_k, S_k, I_k, R_k)\}_{k=0}^{m-1}$, la estimaci\'on de $(\beta, \gamma)$ mediante diferencias finitas de derivadas ($\dot{S}_k \approx \frac{S_{k+1}-S_{k-1}}{2\Delta t}$) resulta sensible al ruido de conteo cl\'inico. Para lograr mayor inmunidad frente al ruido manteniendo linealidad exacta en los par\'ametros, se integran las ecuaciones~\eqref{eq:sir_s}--\eqref{eq:sir_r} sobre cada subintervalo $[t_k, t_{k+1}]$ de amplitud $\Delta t_k = t_{k+1} - t_k$ mediante la regla del trapecio~\cite{chapra2015}:
+\begin{align}
+S_{k+1} - S_k &= -\beta \int_{t_k}^{t_{k+1}}\frac{S(\tau)I(\tau)}{N}d\tau \approx -\beta\,\Phi_k, \\
+I_{k+1} - I_k &\approx \beta\,\Phi_k - \gamma\,\Psi_k, \\
+R_{k+1} - R_k &= \gamma \int_{t_k}^{t_{k+1}}I(\tau)\,d\tau \approx \gamma\,\Psi_k,
+\end{align}
+donde las integrales discretizadas valen:
+\begin{equation}
+\Phi_k = \frac{\Delta t_k}{2N}(S_k I_k + S_{k+1} I_{k+1}), \qquad \Psi_k = \frac{\Delta t_k}{2}(I_k + I_{k+1}).
+\end{equation}
+Apilando los $m-1$ intervalos diarios se conforma el sistema lineal sobredeterminado $A\boldsymbol{\theta} \approx \mathbf{b}$ con $A \in \mathbb{R}^{3(m-1)\times 2}$, vector de par\'ametros $\boldsymbol{\theta} = [\beta, \gamma]^T$ y bloques por fila:
+\begin{equation}
+\begin{bmatrix}
+-\Phi_k & 0 \\
+\Phi_k & -\Psi_k \\
+0 & \Psi_k
+\end{bmatrix}
+\begin{bmatrix}
+\beta \\ \gamma
+\end{bmatrix}
+\approx
+\begin{bmatrix}
+S_{k+1} - S_k \\
+I_{k+1} - I_k \\
+R_{k+1} - R_k
+\end{bmatrix}.
+\end{equation}
+De forma an\'aloga, cuando el registro incluye la serie de expuestos $E_k$ para el modelo SEIR, se a\~nade $\Xi_k = \frac{\Delta t_k}{2}(E_k + E_{k+1})$ y las ecuaciones de flujo de $E$, generando un sistema $4(m-1)\times 3$ para $\boldsymbol{\theta} = [\beta, \sigma, \gamma]^T$.
+
+La soluci\'on \'optima en el sentido de m\'inimos cuadrados lineales $\min_{\boldsymbol{\theta}} \|A\boldsymbol{\theta} - \mathbf{b}\|_2$ satisface las ecuaciones normales~\cite{trefethen1997}:
+\begin{equation}
+(A^T A)\,\boldsymbol{\theta} = A^T \mathbf{b}.
+\end{equation}
+Tanto el producto sim\'etrico $A^T A$ como el vector $A^T \mathbf{b}$ se construyen expl\'icitamente en $O(m p^2)$ (con $p \in \{2, 3\}$) dentro de \texttt{linear\_systems.py}, resolvi\'endose mediante dos m\'etodos directos seleccionables por el usuario:
+\begin{enumerate}
+    \item \textbf{Eliminaci\'on Gaussiana con Pivoteo Parcial:} En cada paso $k \in \{0,\dots,p-1\}$, busca $r = \arg\max_{i \ge k} |U_{ik}|$, permuta filas para evitar divisi\'on por pivotes peque\~nos, valida $|U_{rk}| > 10^{-12}$ (lanzando \texttt{SingularMatrixError} ante colinealidad o serie sin din\'amica) y ejecuta eliminaci\'on progresiva y sustituci\'on regresiva en $O(p^3)$.
+    \item \textbf{Factorizaci\'on LU de Doolittle con Pivoteo ($PA = LU$):} Descompone $M = A^T A$ en una matriz de permutaci\'on $P$, una triangular inferior unitaria $L$ y una triangular superior $U$ en $O(p^3)$, resolviendo $L\mathbf{y} = P(A^T\mathbf{b})$ y $U\boldsymbol{\theta} = \mathbf{y}$ en $O(p^2)$. Adem\'as, la misma descomposici\'on PLU se emplea para calcular la inversa $M^{-1}$ columna a columna y auditar el n\'umero de condici\'on $\kappa_\infty(M) = \|M\|_\infty \|M^{-1}\|_\infty$.
+\end{enumerate}
+
+\subsection{Resoluci\'on Temporal mediante RK4 y Arquitectura del Software}
+Calibrados los par\'ametros $(\hat{\beta}, \hat{\sigma}, \hat{\gamma})$, el sistema de EDOs $\mathbf{y}'(t) = \mathbf{f}(t, \mathbf{y}(t))$ se integra sobre $[t_0, T]$ con paso fijo $h > 0$ mediante el m\'etodo cl\'asico vectorial de Runge-Kutta de 4to orden (RK4)~\cite{press2007,butcher2016} implementado en \texttt{rk4\_solver.py}:
+\begin{align}
+\mathbf{k}_1 &= \mathbf{f}(t_n, \mathbf{y}_n), \\
+\mathbf{k}_2 &= \mathbf{f}\!\left(t_n + \frac{h}{2},\, \mathbf{y}_n + \frac{h}{2}\mathbf{k}_1\right), \\
+\mathbf{k}_3 &= \mathbf{f}\!\left(t_n + \frac{h}{2},\, \mathbf{y}_n + \frac{h}{2}\mathbf{k}_2\right), \\
+\mathbf{k}_4 &= \mathbf{f}(t_n + h,\, \mathbf{y}_n + h\mathbf{k}_3), \\
+\mathbf{y}_{n+1} &= \mathbf{y}_n + \frac{h}{6}(\mathbf{k}_1 + 2\mathbf{k}_2 + 2\mathbf{k}_3 + \mathbf{k}_4).
+\end{align}
+Cada iteraci\'on demanda $4$ evaluaciones de $\mathbf{f}$ con costo $O(d)$ ($d=3$ en SIR; $d=4$ en SEIR), error local de truncamiento $O(h^5)$ y error global $O(h^4)$. Cuando $T - t_0$ no es m\'ultiplo exacto de $h$, el algoritmo ejecuta un paso final ajustado $h_{\text{last}} = T - t_K$ garantizando coincidencia exacta con el horizonte $T$. Se adopta por defecto $h = 0.25$ d\'ias (6 horas), manteniendo $|h \cdot \lambda_{\max}| \ll 2.78$ dentro de la regi\'on de estabilidad absoluta de RK4.
+
+La arquitectura del repositorio (Tabla~\ref{tab:arquitectura}) desacopla el n\'ucleo num\'erico de la l\'ogica epidemiol\'ogica y la interfaz interactiva desarrollada en Streamlit (\texttt{src/ui/app.py}), la cual ofrece carga de CSV, modo manual, \emph{sliders} de intervenci\'on en tiempo real, gr\'aficas superpuestas y exportaci\'on de resultados en CSV y PNG.
+
+\begin{table}[t]
+\centering
+\caption{Arquitectura Modular del Repositorio}
+\label{tab:arquitectura}
+\begin{tabular}{p{3.4cm} p{4.4cm}}
+\toprule
+\textbf{M\'odulo} & \textbf{Responsabilidad y Complejidad} \\
+\midrule
+\texttt{src/numerics/interpolation.py} & Splines C\'ubicos Naturales ($O(n)$) y Newton ($O(n^2)$). \\
+\texttt{src/numerics/linear\_systems.py} & M\'inimos cuadrados, Gauss pivoteo parcial, PLU ($O(n^3)$), $\kappa_\infty$. \\
+\texttt{src/numerics/rk4\_solver.py} & Integrador vectorial RK4 ($O(K d)$) con ajuste de paso final. \\
+\texttt{src/models/epidemic\_models.py} & Clases \texttt{SIRModel}/\texttt{SEIRModel}, carga CSV, calibraci\'on y m\'etricas. \\
+\texttt{src/ui/app.py} & Interfaz Streamlit con \emph{sliders} de intervenci\'on y descarga CSV/PNG. \\
+\texttt{tests/} & 19 pruebas automatizadas (\texttt{pytest} + \texttt{AppTest}). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimentos y Resultados}
+
+\subsection{Casos de Estudio y Datasets Sint\'eticos}
+Para evaluar el desempe\~no del \emph{pipeline} bajo condiciones realistas de subregistro temporal, se construyeron dos pares de conjuntos de datos en \texttt{data/} incorporando ruido gaussiano moderado de reporte cl\'inico y omisi\'on sistem\'atica de registros en fines de semana ($20.0\%$ exacto de d\'ias vac\'ios):
+\begin{itemize}
+    \item \textbf{Caso 1 — Brote Viral en Campus Universitario (SIR):} Poblaci\'on cerrada $N = 10{,}000$ estudiantes y personal, horizonte $60$ d\'ias ($t \in [0, 59]$), $12$ d\'ias omitidos ($20.0\%$), condiciones iniciales $(S_0, I_0, R_0) = (9{,}950,\, 50,\, 0)$ y par\'ametros de referencia $\beta = 0.42\text{ d\'ia}^{-1}$, $\gamma = 0.14\text{ d\'ia}^{-1}$ ($R_0 = 3.0$).
+    \item \textbf{Caso 2 — Brote Respiratorio en Distrito Urbano (SEIR):} Poblaci\'on cerrada $N = 50{,}000$ habitantes, horizonte $75$ d\'ias ($t \in [0, 74]$), $15$ d\'ias omitidos ($20.0\%$), condiciones iniciales $(S_0, E_0, I_0, R_0) = (49{,}850,\, 100,\, 50,\, 0)$ y par\'ametros de referencia $\beta = 0.50\text{ d\'ia}^{-1}$, $\sigma = 0.20\text{ d\'ia}^{-1}$ (incubaci\'on de $5$ d\'ias), $\gamma = 0.125\text{ d\'ia}^{-1}$ ($R_0 = 4.0$).
+\end{itemize}
+
+\subsection{An\'alisis de Error Num\'erico y Estabilidad}
+
+\subsubsection{Precisi\'on de Interpolaci\'on}
+Se evalu\'o \texttt{NaturalCubicSpline} frente a la funci\'on anal\'itica $f(x)=\sin(x)+0.5\cos(0.5x)$ en $[0,6]$, midiendo el error m\'aximo absoluto y relativo sobre $101$ puntos en la regi\'on interior $[1.5, 4.5]$ para aislar el efecto de frontera natural $S''=0$ (Tabla~\ref{tab:spline_err}). Al dividir entre dos el espaciado entre nodos ($0.60 \to 0.30 \to 0.15$), el error decae en factores de $40.27\times$ y $17.00\times$, validando la convergencia c\'ubica de orden $O(h_{\text{nodo}}^4)$. Asimismo, la interpolaci\'on de Newton recuper\'o exactamente polinomios c\'ubicos ($<10^{-12}$) y alcanz\'o error relativo $<10^{-5}$ con $11$ nodos de Chebyshev sobre $g(x)=e^{-0.2x}\cos(x)$.
+
+\begin{table}[t]
+\centering
+\caption{Convergencia de Splines C\'ubicos Naturales frente a $f(x)=\sin(x)+0.5\cos(0.5x)$}
+\label{tab:spline_err}
+\begin{tabular}{ccccc}
+\toprule
+$n$ & $h_{\text{nodo}}$ & Error Abs. M\'ax. & Error Rel. M\'ax. & Reducci\'on \\
+\midrule
+11 & $0.60$ & $8.5539\times 10^{-4}$ & $6.2742\times 10^{-4}$ & --- \\
+21 & $0.30$ & $2.1242\times 10^{-5}$ & $1.5581\times 10^{-5}$ & $40.27\times$ \\
+41 & $0.15$ & $1.2494\times 10^{-6}$ & $9.1644\times 10^{-7}$ & $17.00\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Residuos y Condicionamiento en Sistemas Lineales}
+La Tabla~\ref{tab:linear_err} resume la exactitud de Eliminaci\'on Gaussiana y Factorizaci\'on PLU sobre un sistema $4\times 4$ bien condicionado ($\kappa_\infty = 6.0$, con $A_{00}=0$ para forzar intercambio de filas) y sobre la matriz de Hilbert $H_5$ ($\kappa_\infty = 943{,}656.0$). Ambos m\'etodos alcanzan residuos del orden del \'epsilon de m\'aquina ($\sim 10^{-16}$) y conservan $12$ d\'igitos significativos bajo mal condicionamiento severo, confirmando adicionalmente el lanzamiento de \texttt{SingularMatrixError} ante matrices singulares o columnas colineales.
+
+\begin{table}[t]
+\centering
+\caption{Exactitud y Estabilidad de Solucionadores Lineales}
+\label{tab:linear_err}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Sistema} & $\kappa_\infty(A)$ & \textbf{M\'etodo} & $\|Ax-b\|_2$ & \textbf{Error} \\
+\midrule
+$4\times 4$ ($A_{00}=0$) & $6.0$ & Gauss Pivoteo & $2.22\times 10^{-16}$ & $5.55\times 10^{-17}$ \\
+$4\times 4$ ($A_{00}=0$) & $6.0$ & PLU Doolittle & $2.22\times 10^{-16}$ & $< 10^{-13}$ \\
+Hilbert $5\times 5$ & $943{,}656$ & Gauss Pivoteo & $5.09\times 10^{-16}$ & $6.17\times 10^{-13}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Convergencia del M\'etodo RK4 y Ley de Conservaci\'on}
+Se realiz\'o un estudio de refinamiento de paso $(h, h/2, h/4)$ tanto sobre una EDO lineal con soluci\'on anal\'itica exacta ($y' = -0.35y$, $y(0)=1000$, $T=10$) como sobre el sistema no lineal acoplado SIR ($T=40$, comparado contra una referencia de alta precisi\'on con $h_{\text{ref}}=0.01$). Los resultados reportados en la Tabla~\ref{tab:rk4_conv} exhiben una raz\'on de error cercana a $2^4 = 16$, confirmando un orden emp\'irico de convergencia $p = \log_2\bigl(E(h)/E(h/2)\bigr) \approx 4.0$, junto con un error m\'aximo de conservaci\'on $\max_k |S_k + I_k + R_k - N| \le 5.46 \times 10^{-12}$ en todas las iteraciones.
+
+\begin{table}[t]
+\centering
+\caption{Estudio de Convergencia de RK4 ($h, h/2, h/4$) y Conservaci\'on Poblacional}
+\label{tab:rk4_conv}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Problema} & $h$ & \textbf{Error Final} & \textbf{Orden $p$} & $\max |S+I+R-N|$ \\
+\midrule
+Anal\'itica & $0.40$ & $3.8030\times 10^{-4}$ & --- & --- \\
+Anal\'itica & $0.20$ & $2.2418\times 10^{-5}$ & $4.084$ & --- \\
+Anal\'itica & $0.10$ & $1.3608\times 10^{-6}$ & $4.042$ & --- \\
+\midrule
+SIR Acoplado & $1.00$ & $5.0214\times 10^{-2}$ & --- & $1.82\times 10^{-12}$ \\
+SIR Acoplado & $0.50$ & $3.4424\times 10^{-3}$ & $3.867$ & $5.46\times 10^{-12}$ \\
+SIR Acoplado & $0.25$ & $2.2543\times 10^{-4}$ & $3.933$ & $5.46\times 10^{-12}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Evaluaci\'on End-to-End con 20\% de Datos Faltantes}
+Al ejecutar el flujo completo sobre los conjuntos con $20.0\%$ de vac\'ios (\texttt{campus\_sir\_missing\_20pct.csv} y \texttt{city\_seir\_missing\_20pct.csv}) con $h=0.25$, se obtuvieron las calibraciones resumidas en la Tabla~\ref{tab:e2e_rmse}. La combinaci\'on de Splines C\'ubicos Naturales y m\'inimos cuadrados trapezoidales recupera los par\'ametros originales con error relativo inferior al $0.2\%$ pese a perder uno de cada cinco registros diarios, logrando un RMSE de $I(t)$ menor al $0.06\%$ de la poblaci\'on total en ambos modelos.
+
+\begin{table}[t]
+\centering
+\caption{Desempe\~no End-to-End del Pipeline con 20\% de Vac\'ios ($h=0.25$)}
+\label{tab:e2e_rmse}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Modelo} & $\hat{\beta}$ & $\hat{\gamma}$ & $\hat{R}_0$ & $\kappa_\infty(A^T A)$ & \textbf{RMSE $I(t)$} \\
+\midrule
+SIR Campus & $0.42040$ & $0.14004$ & $3.0020$ & $11.06$ & $5.63$ ($0.056\%$) \\
+SEIR Urbano & $0.50084$ & $0.12502$ & $4.0060$ & $29.44$ & $24.62$ ($0.049\%$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Simulaci\'on de Escenarios de Intervenci\'on}
+Finalmente, se evalu\'o la respuesta del simulador ante pol\'iticas combinadas de mitigaci\'on (reducci\'on de $\beta$ por cuarentena/distanciamiento y tasa diaria de vacunaci\'on $\nu$), cuantificando la demanda hospitalaria al $5\%$ de los infectados activos (Tabla~\ref{tab:intervenciones}).
+
+\begin{table}[t]
+\centering
+\caption{Impacto de Escenarios de Intervenci\'on sobre el Pico Epid\'emico}
+\label{tab:intervenciones}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Escenario} & \textbf{Pico $I_{\max}$} & \textbf{D\'ia Pico} & \textbf{Camas ($5\%$)} & \textbf{Ataque} \\
+\midrule
+SIR L\'inea Base & $3{,}023.7$ & $21.5$ & $151$ & $93.04\%$ \\
+SIR Interv. ($t=12$) & $1{,}342.6$ & $20.0$ & $67$ & $76.44\%$ \\
+\midrule
+SEIR L\'inea Base & $12{,}016.6$ & $45.25$ & $601$ & $93.14\%$ \\
+SEIR Interv. ($t=20$) & $4{,}339.3$ & $53.25$ & $217$ & $63.40\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+En el brote universitario SIR, activar una reducci\'on de contagios del $45\%$ junto con vacunaci\'on $\nu=0.01\text{ d\'ia}^{-1}$ desde el d\'ia~12 reduce el pico de infectados activos y las camas hospitalarias requeridas en \textbf{55.6\%} ($151 \to 67$ camas), disminuyendo la tasa de ataque acumulada de $93.04\%$ a $76.44\%$. En el brote urbano SEIR, una intervenci\'on desde el d\'ia~20 ($-50\%$ en $\beta$, $\nu=0.005\text{ d\'ia}^{-1}$) disminuye el pico en \textbf{63.9\%} ($601 \to 217$ camas) y retrasa la cresta epid\'emica en $8.0$ d\'ias ($45.25 \to 53.25$), mitigando el riesgo de saturaci\'on asistencial.
+
+\section{Conclusiones y Trabajo Futuro}
+
+Se dise\~n\'o e implement\'o un simulador epidemiol\'ogico SIR/SEIR modular cuyos algoritmos num\'ericos fueron programados \'integramente desde cero en Python~3, manteniendo una separaci\'on estricta entre l\'ogica matem\'atica, modelado compartimental e interfaz gr\'afica. La integraci\'on secuencial de Splines C\'ubicos Naturales ($O(n)$), m\'inimos cuadrados trapezoidales mediante Eliminaci\'on Gaussiana/PLU y Runge-Kutta de 4to orden demostr\'o alta fidelidad frente a registros cl\'inicos con $20\%$ de d\'ias vac\'ios, recuperando los par\'ametros reales con desviaciones menores al $0.2\%$, residuos algebraicos del orden de $10^{-16}$, errores de conservaci\'on menores a $3\times 10^{-11}$ y orden emp\'irico de convergencia $p \approx 4$. La suite automatizada de $19$ pruebas unitarias, de integraci\'on y de interfaz en \texttt{pytest} verific\'o tanto la precisi\'on matem\'atica como el manejo controlado de casos l\'imite ($h \le 0$, matrices singulares y archivos CSV corruptos).
+
+Como l\'ineas de trabajo futuro se proponen tres extensiones directas sobre la arquitectura desarrollada: (1) incorporar esquemas de paso adaptativo como Runge-Kutta-Fehlberg (RKF45) para controlar autom\'aticamente el error local en transiciones abruptas de $\beta(t)$; (2) implementar calibraci\'on por ventanas m\'oviles temporales para estimar tasas de transmisi\'on variantes en brotes multi-ola; y (3) acoplar m\'ultiples subpoblaciones geogr\'aficas mediante matrices de movilidad interregional.
+
+\begin{thebibliography}{9}
+
+\bibitem{chapra2015}
+S.~C. Chapra y R.~P. Canale, \emph{M\'etodos num\'ericos para ingenieros}, 7.a ed. M\'exico: McGraw-Hill Education, 2015.
+
+\bibitem{burden2011}
+R.~L. Burden y J.~D. Faires, \emph{An\'alisis num\'erico}, 9.a ed. M\'exico: Cengage Learning, 2011.
+
+\bibitem{press2007}
+W.~H. Press, S.~A. Teukolsky, W.~T. Vetterling y B.~P. Flannery, \emph{Numerical Recipes: The Art of Scientific Computing}, 3.a ed. Cambridge, UK: Cambridge University Press, 2007.
+
+\bibitem{kermack1927}
+W.~O. Kermack y A.~G. McKendrick, ``A contribution to the mathematical theory of epidemics,'' \emph{Proceedings of the Royal Society of London. Series A}, vol.~115, n.\textsuperscript{o}~772, pp. 700--721, ago. 1927.
+
+\bibitem{hethcote2000}
+H.~W. Hethcote, ``The mathematics of infectious diseases,'' \emph{SIAM Review}, vol.~42, n.\textsuperscript{o}~4, pp. 599--653, dic. 2000.
+
+\bibitem{anderson1991}
+R.~M. Anderson y R.~M. May, \emph{Infectious Diseases of Humans: Dynamics and Control}. Oxford, UK: Oxford University Press, 1991.
+
+\bibitem{trefethen1997}
+L.~N. Trefethen y D.~Bau~III, \emph{Numerical Linear Algebra}. Philadelphia, PA, USA: SIAM, 1997.
+
+\bibitem{butcher2016}
+J.~C. Butcher, \emph{Numerical Methods for Ordinary Differential Equations}, 3.a ed. Chichester, UK: John Wiley \& Sons, 2016.
+
+\end{thebibliography}
+
+\end{document}
